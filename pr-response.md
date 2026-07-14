@@ -1,7 +1,15 @@
 # PR Response Doc — CineLog Watchlist Feature
 
 ## AI Usage
-<!-- Fill in at the end — how you used AI tools during this project -->
+I used Claude Code (an AI coding assistant) throughout this project, in an interactive, review-every-step way rather than "generate the PR and move on." Specific ways it showed up:
+
+- **Codebase orientation.** Before touching anything, I had it read `app.py`, `models.py`, `routes/`, and `services/` to explain the app-factory + service-layer structure and the `verb_to_noun` naming convention from CONTRIBUTING.md, so Comment 1's rename and Comment 2's dedup logic would actually match existing patterns instead of inventing new ones.
+- **Pattern mirroring, verified rather than trusted.** For Comment 2, I asked it to model `add_to_watchlist()`'s dedup check on `add_to_collection()`. Rather than accept "looks right," I had it write and run a throwaway script exercising the real code path (add once, add again, assert the exception, assert the row count) — see Comment 2's verification output — instead of relying on the diff looking plausible.
+- **Stress-testing the Comment 4 and 5 design arguments.** For both, the AI drafted the first version of the position/reasoning/tradeoff. I pushed back on the first draft of Comment 5 for not directly engaging with the "consistency with `get_collection()`" angle strongly enough, and asked it to also name the counterargument (alphabetical helps scanning a large list) instead of only defending the chosen side — the final entries include that pushback, not just the AI's first pass. I did not independently re-derive the arguments from scratch; I treated the AI's reasoning as a strong first draft that I evaluated and endorsed rather than ghostwriting over.
+- **Rebase mechanics and catching a silent bug.** The AI ran `git fetch`/`git rebase origin/main`, resolved the reported `.gitignore` conflict, and — critically — didn't stop at "rebase succeeded, no conflicts." It ran the full test suite immediately afterward on its own initiative, which is what caught that `main`'s UUID migration had silently deleted the `WatchlistEntry` class (a conflict git never flagged because the diffs didn't textually overlap). That verification step, not the rebase itself, is what caught the bug.
+- **Final conventional-commits check.** Per this checklist's instruction, I had the AI review its own `git log --oneline` output against the Conventional Commits spec and flag issues before I signed off. It correctly identified that `fix: sort watchlist newest-first and fix missing film relationship` bundled two unrelated logical changes (a behavior change and an unrelated crash fix) into one commit, and split it into `fix: add missing Film-WatchlistEntry relationship` + `fix: sort watchlist by date_added instead of title`. I checked the resulting log against the spec myself afterward rather than taking the self-check at face value.
+
+One limitation I'm flagging honestly: this pr-response.md entry for "take a screenshot of `git log --oneline`" is text, not an actual screenshot image — the AI has no way to capture a real OS-level screenshot in this environment. The exact command and output are included below in the Commit History section; a real screenshot still needs to be taken and attached separately before submission.
 
 ## Comment 1 — Rename
 **What I did:** Renamed `save_to_watchlist()` to `add_to_watchlist()` in `services/watchlist_service.py` to match the project's `verb_to_noun` naming convention (`add_to_collection`, `remove_from_collection`, `get_collection` — see CONTRIBUTING.md). Updated the one call site in `routes/watchlist/watchlist.py`: the `from services.watchlist_service import ...` line and the `entry = save_to_watchlist(...)` call.
@@ -42,5 +50,46 @@ Committed separately from the rename (`1dc8a9c`).
 
 **How I verified no conflict remains:** Ran `pytest tests/ -v` after the fix — all 6 tests pass (4 collection + 2 watchlist). Booted the app directly (`create_app()`) to confirm the models still import cleanly and `db.create_all()` succeeds against the corrected schema. Grepped `models.py`, `services/watchlist_service.py`, `routes/watchlist/watchlist.py`, and `tests/test_watchlist.py` for `Integer`/`integer` to confirm no remaining references to the old integer-ID scheme other than unrelated columns (`year`, `rating`) and historical comments describing the *main*-branch refactor itself. Confirmed the branch history is linear with `git log --oneline --merges origin/main..feature/watchlist`, which returned no output — no merge commits exist between `origin/main` and the tip of `feature/watchlist`.
 
+## Commit History Cleanup
+Used `git rebase -i origin/main` to clean up history after all six comments were addressed. Two changes from the raw working history:
+
+1. Reworded four non-conventional or unclear messages: the original feature commit (`added watchlist model and endpoint fixed a bug more changes` → `feat: add watchlist model and add_to_watchlist endpoint`), the gitignore commit (`chore:added gitignore` → `chore: add gitignore for generated files`), and two docs commits given more accurate summaries.
+2. Split one commit that bundled two unrelated logical changes — a behavior change (sort order) and an unrelated crash fix (missing SQLAlchemy relationship) — into `fix: add missing Film-WatchlistEntry relationship` and `fix: sort watchlist by date_added instead of title`.
+
+Final `git log --oneline origin/main..feature/watchlist` (12 commits, no merge commits — confirmed with `git log --oneline --merges origin/main..feature/watchlist`, which returns nothing):
+
+```
+6dc935b docs: document Comment 6 rebase process in pr-response.md
+7f73bdd fix: restore WatchlistEntry model with UUID film_id after rebase
+8eb9a4d docs: document Comment 4 and Comment 5 responses in pr-response.md
+3f9333c fix: sort watchlist by date_added instead of title
+789c192 fix: add missing Film-WatchlistEntry relationship
+150d9b0 docs: add pr-response.md with comments 1-3 responses
+8f3e425 test: add nonexistent-film test for add_to_watchlist
+5751788 fix: prevent duplicate entries in add_to_watchlist
+fc1fd7b refactor: rename save_to_watchlist to add_to_watchlist
+dbd7a0a chore: add gitignore for generated files
+c8b8e7d fix: update film retrieval method to use db.session.get in collection and watchlist services
+0f95f96 feat: add watchlist model and add_to_watchlist endpoint
+```
+
+*(Screenshot to be attached separately — see the AI Usage note above on why this is text, not an image, in this draft.)*
+
+Pushed with `git push origin feature/watchlist --force-with-lease` (safe here since `origin` had no prior `feature/watchlist` branch — the push created it fresh, so there was nothing to accidentally overwrite).
+
 ## PR Description
-<!-- Written at the end — feature overview, design decisions, manual testing steps -->
+
+**What this PR does:** Adds a watchlist feature to CineLog — a way for users to save films they intend to watch later, distinct from the existing collection (films already watched). Adds the `WatchlistEntry` model, `GET /watchlist/<user_id>` and `POST /watchlist/<user_id>/add` endpoints, and `add_to_watchlist()`/`get_watchlist()` service functions following the same service-layer pattern as the collection feature.
+
+**Design decisions:**
+- **Default visibility (`public=True`):** New watchlist entries default to public. This optimizes for the app's social/discovery loop — most users never change default settings, so an opt-in-to-public default would mean almost no watchlists are ever visible, undermining the feature's point. Tradeoff: a watchlist reveals current intent/taste in a way a collection (already-watched, retrospective) doesn't, so this does trade some privacy-by-default for network effects. See Comment 4 above for the full reasoning.
+- **Sort order (`date_added` descending):** `get_watchlist()` returns films newest-added-first, matching `get_collection()`'s existing convention, rather than alphabetically by title. A watchlist is a queue of intent — users care about what they just added or have been meaning to watch, not alphabetical scanning — and consistency with the collection endpoint avoids two different ordering conventions for conceptually similar lists. See Comment 5 above for the full reasoning, including the counterargument considered and rejected.
+
+**How to manually test end-to-end:**
+1. `pip install -r requirements.txt && python app.py` (starts on `http://localhost:5000`)
+2. Create a user and a film directly against the DB, or via any existing seed/fixture, to get a `user_id` and `film_id` (both UUIDs).
+3. `GET /watchlist/<user_id>` → expect `[]` for a new user.
+4. `POST /watchlist/<user_id>/add` with body `{"film_id": "<uuid>"}` → expect `201` with the new entry, `public: true`.
+5. Repeat the same POST with the same `film_id` → expect `409` (`AlreadyInWatchlistError`).
+6. POST with a `film_id` that doesn't exist → expect `404` (`FilmNotFoundError`).
+7. Add a second, different film to the same watchlist, then `GET /watchlist/<user_id>` → expect the two films in reverse order of when they were added (most recent first), not alphabetical order.
